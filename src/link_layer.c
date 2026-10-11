@@ -7,6 +7,8 @@
 
 #include <stdio.h>
 #include <unistd.h>
+#include <signal.h>
+#include <stdlib.h>
 
 // MISC
 #define _POSIX_SOURCE 1 // POSIX compliant source
@@ -16,6 +18,62 @@
 #define A_RX 0x01
 #define C_SET 0x03
 #define C_UA 0x07
+
+#define FALSE 0
+#define TRUE 1
+
+typedef enum { START, FLAG_RCV, A_RCV, C_RCV, BCC_OK, STOP_ST } State;
+
+State stateMachineStep (State state, unsigned char byte, unsigned char a, unsigned char c){
+    switch (state){
+        case START:
+            if (byte == FLAG)
+                state = FLAG_RCV;
+            break;
+        case FLAG_RCV:
+            if (byte == a)
+                state = A_RCV;
+            else if (byte != FLAG)
+                state = START;
+            break;
+        case A_RCV:
+            if (byte == c)
+                state = C_RCV;
+            else if (byte == FLAG)
+                state = FLAG_RCV;
+            else 
+                state = START;
+            break;
+        case C_RCV:
+            if (byte == (a ^ c))
+                state = BCC_OK;
+            else if (byte == FLAG)
+                state = FLAG_RCV;
+            else
+                state = START;
+            break;
+        case BCC_OK:
+            if (byte == FLAG)
+                state = STOP_ST;
+            else state = START;
+            break;
+        case STOP_ST:
+            break;
+        
+    }
+    return state;
+}
+volatile int alarmEnabled = FALSE;
+volatile int alarmCount = 0;
+
+void alarmHandler(int signal)
+{
+    alarmEnabled = FALSE;
+    alarmCount++;
+
+    printf("Alarm #%d received\n", alarmCount);
+}
+
 
 
 ////////////////////////////////////////////////
@@ -42,43 +100,58 @@ int llOpenTx(LinkLayer llParameters)
     // In non-canonical mode, '\n' does not end the writing.
     // Test this condition by placing a '\n' in the middle of the buffer.
     // The whole buffer must be sent even with the '\n'.
+    struct sigaction act = {0};
+    act.sa_handler = &alarmHandler;
+    if (sigaction(SIGALRM, &act, NULL) == -1)
+    {
+        perror("sigaction");
+        exit(1);
+    }
 
+    alarmCount = 0;
+    int success = FALSE;
+
+    while (alarmCount < llParameters.nRetransmissions){
     int bytes = writeBytesSerialPort(buf, BUF_SIZE);
+
+    if(alarmEnabled == FALSE) {
+        alarm(llParameters.timeout);
+        alarmEnabled = TRUE;
+    }
     printf("%d bytes written to serial port\n", bytes);
 
     // Wait until all bytes have been written to the serial port
-    sleep(1);
 
-    unsigned char buf_RX[BUF_SIZE] = {FLAG, A_TX, C_UA, A_TX ^ C_UA, FLAG};
 
-    volatile int STOP = FALSE;
-    int nBytesBuf = 0;
+    State state = START;
 
-    while (STOP == FALSE)
+
+    while (state != STOP_ST && alarmEnabled == TRUE)
     {
         // Read one byte from serial port.
         // NOTE: You must check how many bytes were actually read by reading the return value.
         // In this example, we assume that the byte is always read, which may not be true.
         unsigned char byte;
-        int bytes = readByteSerialPort(&byte);
-        if (bytes <= 0){
-            perror("byte was not recieved");
-            continue;
-        }
-        if (byte == buf_RX[nBytesBuf]){
-            nBytesBuf += bytes;
-            printf("Byte received: 0x%02X\n", byte);
+        if (readByteSerialPort(&byte) <= 0) continue;
+       state = stateMachineStep (state, byte, A_TX, C_UA);
 
-        }
-        else {perror("byte not transmited");
-        nBytesBuf = (byte == FLAG) ? 1 : 0;}
+    }
+    if (state == STOP_ST) {
+        alarm(0);
+        success = TRUE;
+        break;
+    }
+    
+}
+    if (success == FALSE){
 
-        if (nBytesBuf == 5)
+        printf("UA not received, giving up\n");
+        if (closeSerialPort() < 0)
         {
-            printf("All Bytes were recieved. Stop reading from serial port.\n");
-            STOP = TRUE;
+            perror("closeSerialPort");
+            return -1;
         }
-
+        return -1;
     }
     // Close serial port
     if (closeSerialPort() < 0)
@@ -112,39 +185,18 @@ int llOpenRx(LinkLayer llParameters)
     // NOTE: This while() cycle is a simple example showing how to read from the serial port.
     // It must be changed in order to respect the specifications of the protocol indicated in the Lab guide.
 
-    unsigned char buf_TX[BUF_SIZE] = {FLAG, A_TX, C_SET, A_TX ^ C_SET, FLAG};
+    State state = START;
 
-    // TODO: Save the received bytes in a buffer array and print it at the end of the program.
-    volatile int STOP = FALSE;
-    int nBytesBuf = 0;
-
-    while (STOP == FALSE)
+    while (state != STOP_ST)
     {
-        // Read one byte from serial port.
-        // NOTE: You must check how many bytes were actually read by reading the return value.
-        // In this example, we assume that the byte is always read, which may not be true.
         unsigned char byte;
-        int bytes = readByteSerialPort(&byte);
-        if (bytes <= 0){
-            perror("byte was not recieved");
+        if (readByteSerialPort(&byte) <= 0)
             continue;
-        }
-
-        if (byte == buf_TX[nBytesBuf]){
-            nBytesBuf += bytes;
-            printf("Byte received: 0x%02X\n", byte);
-        }
-        else {perror("byte not transmited");
-        nBytesBuf = (byte == FLAG) ? 1 : 0;}
-
-        if (nBytesBuf == 5)
-        {
-            printf("All Bytes were recieved. Stop reading from serial port.\n");
-            STOP = TRUE;
-        }
+        printf("Byte received: 0x%02X\n", byte);
+        state = stateMachineStep(state, byte, A_TX, C_SET);
     }
 
-    printf("Total bytes received: %d\n", nBytesBuf);
+    printf("SET frame received\n");
 
     unsigned char buf[BUF_SIZE] = {FLAG, A_TX, C_UA, A_TX ^ C_UA, FLAG};
 
