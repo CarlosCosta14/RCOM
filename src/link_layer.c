@@ -5,6 +5,7 @@
 #include "link_layer.h"
 #include "serial_port.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -16,6 +17,127 @@
 #define A_RX 0x01
 #define C_SET 0x03
 #define C_UA 0x07
+#define C_DISC 0x0B
+#define C_RR0 0xAA
+#define C_RR1 0xAB
+#define C_REJ0 0x54
+#define C_REJ1 0x55
+
+// Alarm state, shared with the SIGALRM handler
+volatile int alarmEnabled = FALSE; // TRUE while waiting for a reply, FALSE after a timeout
+int alarmCount = 0;                // Number of timeouts that have occurred
+
+// Called when the alarm set with alarm() expires (signal SIGALRM).
+// Marks the timeout; it also interrupts a blocking read() on the serial port.
+void alarmHandler(int signal)
+{
+    alarmEnabled = FALSE;
+    alarmCount++;
+    printf("Alarm #%d received\n", alarmCount);
+}
+
+// States of the supervision frame state machine
+typedef enum
+{
+    START,    // Waiting for the opening FLAG
+    FLAG_RCV, // FLAG received
+    A_RCV,    // Address field received
+    C_RCV,    // Control field received
+    BCC_OK,   // BCC1 checked and correct
+    STOP      // Closing FLAG received: frame complete
+} State;
+
+// Returns TRUE if c is the control field of a supervision frame.
+static int isSupervisionControl(unsigned char c)
+{
+    return c == C_SET || c == C_UA || c == C_DISC ||
+           c == C_RR0 || c == C_RR1 || c == C_REJ0 || c == C_REJ1;
+}
+
+// Builds and sends the supervision frame [FLAG, A, C, A^C, FLAG].
+// Returns the number of bytes written or -1 on error.
+static int sendSupervisionFrame(unsigned char address, unsigned char control)
+{
+    unsigned char frame[BUF_SIZE] = {FLAG, address, control, address ^ control, FLAG};
+    return writeBytesSerialPort(frame, BUF_SIZE);
+}
+
+// Reads bytes from the serial port, one at a time, until a valid supervision
+// frame with the given address is received (state machine).
+// Frames with a wrong header (address, control or BCC1) are silently ignored.
+// If useAlarm is TRUE, gives up when the alarm fires (alarmEnabled == FALSE).
+// Returns the control field of the received frame, or -1 on timeout/error.
+static int readSupervisionFrame(unsigned char address, int useAlarm)
+{
+    State state = START;
+    unsigned char control = 0;
+
+    while (state != STOP)
+    {
+        if (useAlarm && !alarmEnabled)
+            return -1; // Timeout
+
+        unsigned char byte;
+        int bytes = readByteSerialPort(&byte);
+        if (bytes < 0 && !useAlarm)
+        {
+            perror("readByteSerialPort");
+            return -1;
+        }
+        if (bytes <= 0)
+            continue; // read() interrupted by the alarm (or no byte): re-check alarmEnabled
+
+        switch (state)
+        {
+        case START:
+            if (byte == FLAG)
+                state = FLAG_RCV;
+            break;
+        case FLAG_RCV:
+            if (byte == FLAG)
+                state = FLAG_RCV; // Frames may start with several FLAGs
+            else if (byte == address)
+                state = A_RCV;
+            else
+                state = START;
+            break;
+        case A_RCV:
+            if (byte == FLAG)
+                state = FLAG_RCV;
+            else if (isSupervisionControl(byte))
+            {
+                control = byte;
+                state = C_RCV;
+            }
+            else
+                state = START;
+            break;
+        case C_RCV:
+            if (byte == FLAG)
+                state = FLAG_RCV;
+            else if (byte == (address ^ control))
+                state = BCC_OK;
+            else
+            {
+                printf("BCC1 error (A=0x%02X C=0x%02X BCC1=0x%02X): frame ignored\n",
+                       address, control, byte);
+                state = START;
+            }
+            break;
+        case BCC_OK:
+            if (byte == FLAG)
+                state = STOP;
+            else
+                state = START;
+            break;
+        case STOP:
+            break;
+        }
+    }
+
+    printf("Supervision frame received: A=0x%02X C=0x%02X\n", address, control);
+    return control;
+}
 
 
 ////////////////////////////////////////////////
@@ -23,11 +145,6 @@
 ////////////////////////////////////////////////
 int llOpenTx(LinkLayer llParameters)
 {
-    // ----------------------------------------------------
-    // This example code shows how to open the serial port and send a string.
-    // TODO: Adapt and extend this code according to the specifications of the project.
-    // ----------------------------------------------------
-
     if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
     {
         perror("openSerialPort");
@@ -36,50 +153,50 @@ int llOpenTx(LinkLayer llParameters)
 
     printf("Serial port %s opened\n", llParameters.serialPort);
 
-    // Create string to send
-    unsigned char buf[BUF_SIZE] = {FLAG, A_TX, C_SET, A_TX ^ C_SET, FLAG};
-
-    // In non-canonical mode, '\n' does not end the writing.
-    // Test this condition by placing a '\n' in the middle of the buffer.
-    // The whole buffer must be sent even with the '\n'.
-
-    int bytes = writeBytesSerialPort(buf, BUF_SIZE);
-    printf("%d bytes written to serial port\n", bytes);
-
-    // Wait until all bytes have been written to the serial port
-    sleep(1);
-
-    unsigned char buf_RX[BUF_SIZE] = {FLAG, A_TX, C_UA, A_TX ^ C_UA, FLAG};
-
-    volatile int STOP = FALSE;
-    int nBytesBuf = 0;
-
-    while (STOP == FALSE)
+    // Install alarmHandler for SIGALRM. sa_flags = 0 (no SA_RESTART), so when
+    // the alarm fires a blocking read() is interrupted (returns -1, errno = EINTR).
+    struct sigaction act = {0};
+    act.sa_handler = &alarmHandler;
+    if (sigaction(SIGALRM, &act, NULL) == -1)
     {
-        // Read one byte from serial port.
-        // NOTE: You must check how many bytes were actually read by reading the return value.
-        // In this example, we assume that the byte is always read, which may not be true.
-        unsigned char byte;
-        int bytes = readByteSerialPort(&byte);
-        if (bytes <= 0){
-            perror("byte was not recieved");
-            continue;
-        }
-        if (byte == buf_RX[nBytesBuf]){
-            nBytesBuf += bytes;
-            printf("Byte received: 0x%02X\n", byte);
-
-        }
-        else {perror("byte not transmited");
-        nBytesBuf = (byte == FLAG) ? 1 : 0;}
-
-        if (nBytesBuf == 5)
-        {
-            printf("All Bytes were recieved. Stop reading from serial port.\n");
-            STOP = TRUE;
-        }
-
+        perror("sigaction");
+        closeSerialPort();
+        return -1;
     }
+
+    int uaReceived = FALSE;
+    alarmCount = 0;
+
+    // 1 initial transmission + up to nRetransmissions retransmissions
+    while (!uaReceived && alarmCount <= llParameters.nRetransmissions)
+    {
+        int bytes = sendSupervisionFrame(A_TX, C_SET);
+        printf("SET sent (attempt %d, %d bytes)\n", alarmCount + 1, bytes);
+
+        // Start the timer for this attempt
+        alarmEnabled = TRUE;
+        alarm(llParameters.timeout);
+
+        // Read frames until the UA is received or the alarm fires
+        while (alarmEnabled && !uaReceived)
+        {
+            if (readSupervisionFrame(A_TX, TRUE) == C_UA)
+                uaReceived = TRUE;
+        }
+    }
+
+    // Disable pending alarm, if any
+    alarm(0);
+
+    if (!uaReceived)
+    {
+        printf("UA not received after %d attempts. Giving up.\n", alarmCount);
+        closeSerialPort();
+        return -1;
+    }
+
+    printf("UA received. Connection established.\n");
+
     // Close serial port
     if (closeSerialPort() < 0)
     {
@@ -94,11 +211,6 @@ int llOpenTx(LinkLayer llParameters)
 
 int llOpenRx(LinkLayer llParameters)
 {
-    // ----------------------------------------------------
-    // This example code shows how to open the serial port and receive a string.
-    // TODO: Adapt and extend this code according to the specifications of the project.
-    // ----------------------------------------------------
-
     if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
     {
         perror("openSerialPort");
@@ -107,50 +219,24 @@ int llOpenRx(LinkLayer llParameters)
 
     printf("Serial port %s opened\n", llParameters.serialPort);
 
-    // Read from serial port until the 'z' char is received.
-
-    // NOTE: This while() cycle is a simple example showing how to read from the serial port.
-    // It must be changed in order to respect the specifications of the protocol indicated in the Lab guide.
-
-    unsigned char buf_TX[BUF_SIZE] = {FLAG, A_TX, C_SET, A_TX ^ C_SET, FLAG};
-
-    // TODO: Save the received bytes in a buffer array and print it at the end of the program.
-    volatile int STOP = FALSE;
-    int nBytesBuf = 0;
-
-    while (STOP == FALSE)
+    // Wait (without timeout) for a valid SET; other valid frames are ignored
+    int control;
+    do
     {
-        // Read one byte from serial port.
-        // NOTE: You must check how many bytes were actually read by reading the return value.
-        // In this example, we assume that the byte is always read, which may not be true.
-        unsigned char byte;
-        int bytes = readByteSerialPort(&byte);
-        if (bytes <= 0){
-            perror("byte was not recieved");
-            continue;
-        }
-
-        if (byte == buf_TX[nBytesBuf]){
-            nBytesBuf += bytes;
-            printf("Byte received: 0x%02X\n", byte);
-        }
-        else {perror("byte not transmited");
-        nBytesBuf = (byte == FLAG) ? 1 : 0;}
-
-        if (nBytesBuf == 5)
+        control = readSupervisionFrame(A_TX, FALSE);
+        if (control < 0)
         {
-            printf("All Bytes were recieved. Stop reading from serial port.\n");
-            STOP = TRUE;
+            closeSerialPort();
+            return -1;
         }
-    }
+    } while (control != C_SET);
 
-    printf("Total bytes received: %d\n", nBytesBuf);
+    int bytes = sendSupervisionFrame(A_TX, C_UA);
+    printf("UA sent (%d bytes)\n", bytes);
 
-    unsigned char buf[BUF_SIZE] = {FLAG, A_TX, C_UA, A_TX ^ C_UA, FLAG};
-
-    int bytes = writeBytesSerialPort(buf, BUF_SIZE);
-    printf("%d bytes written to serial port\n", bytes);
+    // Wait until all bytes have been written before closing the port
     sleep(1);
+
     // Close serial port
     if (closeSerialPort() < 0)
     {
