@@ -27,6 +27,8 @@
 volatile int alarmEnabled = FALSE; // TRUE while waiting for a reply, FALSE after a timeout
 int alarmCount = 0;                // Number of timeouts that have occurred
 
+static LinkLayer connectionParameters; // Connection parameters (serial port, baud rate, timeout, retransmissions)
+
 // Called when the alarm set with alarm() expires (signal SIGALRM).
 // Marks the timeout; it also interrupts a blocking read() on the serial port.
 void alarmHandler(int signal)
@@ -145,6 +147,9 @@ static int readSupervisionFrame(unsigned char address, int useAlarm)
 ////////////////////////////////////////////////
 int llOpenTx(LinkLayer llParameters)
 {
+
+    connectionParameters = llParameters;
+
     if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
     {
         perror("openSerialPort");
@@ -197,20 +202,14 @@ int llOpenTx(LinkLayer llParameters)
 
     printf("UA received. Connection established.\n");
 
-    // Close serial port
-    if (closeSerialPort() < 0)
-    {
-        perror("closeSerialPort");
-        return -1;
-    }
-
-    printf("Serial port %s closed\n", llParameters.serialPort);
-
     return 0;
 }
 
 int llOpenRx(LinkLayer llParameters)
 {
+
+    connectionParameters = llParameters;
+
     if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
     {
         perror("openSerialPort");
@@ -233,18 +232,6 @@ int llOpenRx(LinkLayer llParameters)
 
     int bytes = sendSupervisionFrame(A_TX, C_UA);
     printf("UA sent (%d bytes)\n", bytes);
-
-    // Wait until all bytes have been written before closing the port
-    sleep(1);
-
-    // Close serial port
-    if (closeSerialPort() < 0)
-    {
-        perror("closeSerialPort");
-        return -1;
-    }
-
-    printf("Serial port %s closed\n", llParameters.serialPort);
 
     return 0;
 }
@@ -274,14 +261,30 @@ int llReceive(unsigned char *packet)
 ////////////////////////////////////////////////
 int llCloseTx()
 {
-    // TODO: Implement this function
+
+    // Close serial port
+    if (closeSerialPort() < 0)
+    {
+        perror("closeSerialPort");
+        return -1;
+    }
+
+    printf("Serial port %s closed\n", connectionParameters.serialPort);
 
     return 0;
 }
 
 int llCloseRx()
 {
-    // TODO: Implement this function
+
+    // Close serial port
+    if (closeSerialPort() < 0)
+    {
+        perror("closeSerialPort");
+        return -1;
+    }
+
+    printf("Serial port %s closed\n", connectionParameters.serialPort);
 
     return 0;
 }
