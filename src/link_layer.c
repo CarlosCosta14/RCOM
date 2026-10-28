@@ -91,6 +91,12 @@ State stateMachineStep (State state, unsigned char byte, unsigned char a, unsign
     return state;
 }
 
+static int sendSupervisionFrame(unsigned char a, unsigned char c)
+{
+    unsigned char buf[BUF_SIZE] = {FLAG, a, c, a ^ c, FLAG};
+    return writeBytesSerialPort(buf, BUF_SIZE);
+}
+
 static int readSupervisionFrame(unsigned char a, unsigned char *cOut, int useTimeout)
 {
     State state = START;
@@ -144,9 +150,6 @@ int llOpenTx(LinkLayer llParameters)
 
     printf("Serial port %s opened\n", params.serialPort);
 
-    // Create string to send
-    unsigned char buf[BUF_SIZE] = {FLAG, A_TX, C_SET, A_TX ^ C_SET, FLAG};
-
     // In non-canonical mode, '\n' does not end the writing.
     // Test this condition by placing a '\n' in the middle of the buffer.
     // The whole buffer must be sent even with the '\n'.
@@ -157,7 +160,7 @@ int llOpenTx(LinkLayer llParameters)
 
     while (alarmCount < params.nRetransmissions)
     {
-        int bytes = writeBytesSerialPort(buf, BUF_SIZE);
+        int bytes = sendSupervisionFrame(A_TX,C_SET);
 
         if(alarmEnabled == FALSE) {
             alarm(params.timeout);
@@ -224,9 +227,7 @@ int llOpenRx(LinkLayer llParameters)
 
     printf("SET frame received\n");
 
-    unsigned char buf[BUF_SIZE] = {FLAG, A_TX, C_UA, A_TX ^ C_UA, FLAG};
-
-    if(writeBytesSerialPort(buf, BUF_SIZE) < 0) return -1;    
+    if(sendSupervisionFrame(A_TX,C_UA) < 0) return -1;    
     return 0;
 }
 
