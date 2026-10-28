@@ -22,6 +22,8 @@
 #define FALSE 0
 #define TRUE 1
 
+static LinkLayer params;
+
 typedef enum { START, FLAG_RCV, A_RCV, C_RCV, BCC_OK, STOP_ST } State;
 
 State stateMachineStep (State state, unsigned char byte, unsigned char a, unsigned char c){
@@ -74,32 +76,7 @@ void alarmHandler(int signal)
     printf("Alarm #%d received\n", alarmCount);
 }
 
-
-
-////////////////////////////////////////////////
-// LLOPEN
-////////////////////////////////////////////////
-int llOpenTx(LinkLayer llParameters)
-{
-    // ----------------------------------------------------
-    // This example code shows how to open the serial port and send a string.
-    // TODO: Adapt and extend this code according to the specifications of the project.
-    // ----------------------------------------------------
-
-    if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
-    {
-        perror("openSerialPort");
-        return -1;
-    }
-
-    printf("Serial port %s opened\n", llParameters.serialPort);
-
-    // Create string to send
-    unsigned char buf[BUF_SIZE] = {FLAG, A_TX, C_SET, A_TX ^ C_SET, FLAG};
-
-    // In non-canonical mode, '\n' does not end the writing.
-    // Test this condition by placing a '\n' in the middle of the buffer.
-    // The whole buffer must be sent even with the '\n'.
+void setupAlarm(){
     struct sigaction act = {0};
     act.sa_handler = &alarmHandler;
     if (sigaction(SIGALRM, &act, NULL) == -1)
@@ -107,15 +84,44 @@ int llOpenTx(LinkLayer llParameters)
         perror("sigaction");
         exit(1);
     }
+}
+
+
+////////////////////////////////////////////////
+// LLOPEN
+////////////////////////////////////////////////
+int llOpenTx(LinkLayer llParameters)
+{
+    params = llParameters;
+    // ----------------------------------------------------
+    // This example code shows how to open the serial port and send a string.
+    // TODO: Adapt and extend this code according to the specifications of the project.
+    // ----------------------------------------------------
+
+    if (openSerialPort(params.serialPort, params.baudRate) < 0)
+    {
+        perror("openSerialPort");
+        return -1;
+    }
+
+    printf("Serial port %s opened\n", params.serialPort);
+
+    // Create string to send
+    unsigned char buf[BUF_SIZE] = {FLAG, A_TX, C_SET, A_TX ^ C_SET, FLAG};
+
+    // In non-canonical mode, '\n' does not end the writing.
+    // Test this condition by placing a '\n' in the middle of the buffer.
+    // The whole buffer must be sent even with the '\n'.
+    setupAlarm();
 
     alarmCount = 0;
     int success = FALSE;
 
-    while (alarmCount < llParameters.nRetransmissions){
+    while (alarmCount < params.nRetransmissions){
     int bytes = writeBytesSerialPort(buf, BUF_SIZE);
 
     if(alarmEnabled == FALSE) {
-        alarm(llParameters.timeout);
+        alarm(params.timeout);
         alarmEnabled = TRUE;
     }
     printf("%d bytes written to serial port\n", bytes);
@@ -138,6 +144,7 @@ int llOpenTx(LinkLayer llParameters)
     }
     if (state == STOP_ST) {
         alarm(0);
+        alarmEnabled = FALSE;
         success = TRUE;
         break;
     }
@@ -153,32 +160,25 @@ int llOpenTx(LinkLayer llParameters)
         }
         return -1;
     }
-    // Close serial port
-    if (closeSerialPort() < 0)
-    {
-        perror("closeSerialPort");
-        return -1;
-    }
-
-    printf("Serial port %s closed\n", llParameters.serialPort);
-
+   
     return 0;
 }
 
 int llOpenRx(LinkLayer llParameters)
 {
+    params = llParameters;
     // ----------------------------------------------------
     // This example code shows how to open the serial port and receive a string.
     // TODO: Adapt and extend this code according to the specifications of the project.
     // ----------------------------------------------------
 
-    if (openSerialPort(llParameters.serialPort, llParameters.baudRate) < 0)
+    if (openSerialPort(params.serialPort, params.baudRate) < 0)
     {
         perror("openSerialPort");
         return -1;
     }
 
-    printf("Serial port %s opened\n", llParameters.serialPort);
+    printf("Serial port %s opened\n", params.serialPort);
 
     // Read from serial port until the 'z' char is received.
 
@@ -192,7 +192,6 @@ int llOpenRx(LinkLayer llParameters)
         unsigned char byte;
         if (readByteSerialPort(&byte) <= 0)
             continue;
-        printf("Byte received: 0x%02X\n", byte);
         state = stateMachineStep(state, byte, A_TX, C_SET);
     }
 
@@ -200,18 +199,7 @@ int llOpenRx(LinkLayer llParameters)
 
     unsigned char buf[BUF_SIZE] = {FLAG, A_TX, C_UA, A_TX ^ C_UA, FLAG};
 
-    int bytes = writeBytesSerialPort(buf, BUF_SIZE);
-    printf("%d bytes written to serial port\n", bytes);
-    sleep(1);
-    // Close serial port
-    if (closeSerialPort() < 0)
-    {
-        perror("closeSerialPort");
-        return -1;
-    }
-
-    printf("Serial port %s closed\n", llParameters.serialPort);
-
+    if(writeBytesSerialPort(buf, BUF_SIZE) < 0) return -1;    
     return 0;
 }
 
@@ -240,14 +228,30 @@ int llReceive(unsigned char *packet)
 ////////////////////////////////////////////////
 int llCloseTx()
 {
-    // TODO: Implement this function
+     // Close serial port
+    if (closeSerialPort() < 0)
+    {
+        perror("closeSerialPort");
+        return -1;
+    }
+
+    printf("Serial port %s closed\n", params.serialPort);
 
     return 0;
+
 }
 
 int llCloseRx()
 {
-    // TODO: Implement this function
+    // Close serial port
+    if (closeSerialPort() < 0)
+    {
+        perror("closeSerialPort");
+        return -1;
+    }
+
+    printf("Serial port %s closed\n", params.serialPort);
+
 
     return 0;
 }

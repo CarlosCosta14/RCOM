@@ -24,11 +24,13 @@ void applicationLayer(const char *serialPort, const char *role, int baudRate,
 
     if (strcmp(role, "tx") == 0)
     {
-        llOpenTx(llParameters);
+        if(llOpenTx(llParameters)<0){printf("llOpenTx failed\n"); return;}
+        llCloseTx();
     }
     else if (strcmp(role, "rx") == 0)
     {
-        llOpenRx(llParameters);
+        if(llOpenRx(llParameters)<0){printf("llOpenRx failed\n"); return;}
+        llCloseRx();
     }
     else
     {
