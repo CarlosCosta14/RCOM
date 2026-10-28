@@ -23,6 +23,7 @@
 #define C_RR1  0xAB
 #define C_REJ0 0x54
 #define C_REJ1 0x55
+#define ESC 0x7D
 
 
 #define FALSE 0
@@ -110,6 +111,31 @@ static int readSupervisionFrame(unsigned char a, unsigned char *cOut, int useTim
         state = stateMachineStep (state, byte, a, cOut);
     }
     return 0;
+}
+
+static int stuffBytes(const unsigned char *in, int n, unsigned char *out)
+{
+    int j=0;
+    for (int i= 0; i < n; i++)
+    {
+        if (in[i]== FLAG){
+            out[j] = ESC; 
+            j++;
+            out[j] = FLAG ^ 0x20;
+            j++;
+        }
+        else if(in[i] == ESC){
+            out[j] = ESC;
+            j++;
+            out[j] = ESC ^ 0x20;
+            j++;
+        }
+        else{
+            out[j]= in[i];
+            j++;
+        }
+    }
+    return j;
 }
 
 void alarmHandler(int signal)
