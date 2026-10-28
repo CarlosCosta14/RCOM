@@ -18,15 +18,38 @@
 #define A_RX 0x01
 #define C_SET 0x03
 #define C_UA 0x07
+#define C_DISC 0x0B
+#define C_RR0  0xAA
+#define C_RR1  0xAB
+#define C_REJ0 0x54
+#define C_REJ1 0x55
+
 
 #define FALSE 0
 #define TRUE 1
 
 static LinkLayer params;
+static int txNs = 0;
+static int rxExpected = 0;
+
+volatile int alarmEnabled = FALSE;
+volatile int alarmCount = 0;
 
 typedef enum { START, FLAG_RCV, A_RCV, C_RCV, BCC_OK, STOP_ST } State;
 
-State stateMachineStep (State state, unsigned char byte, unsigned char a, unsigned char c){
+int isSupervision(unsigned char c){
+    if (c == C_SET || c == C_UA || c == C_DISC || c == C_RR0 || c == C_RR1 || c == C_REJ0 || c == C_REJ1)
+    { 
+        return TRUE;
+    }
+    else{
+        return FALSE;
+    }
+}
+
+
+
+State stateMachineStep (State state, unsigned char byte, unsigned char a, unsigned char *c){
     switch (state){
         case START:
             if (byte == FLAG)
@@ -39,15 +62,18 @@ State stateMachineStep (State state, unsigned char byte, unsigned char a, unsign
                 state = START;
             break;
         case A_RCV:
-            if (byte == c)
+            if (isSupervision(byte))
+            {
+                *c = byte;
                 state = C_RCV;
+            }
             else if (byte == FLAG)
                 state = FLAG_RCV;
             else 
                 state = START;
             break;
         case C_RCV:
-            if (byte == (a ^ c))
+            if (byte == (a ^ *c))
                 state = BCC_OK;
             else if (byte == FLAG)
                 state = FLAG_RCV;
@@ -61,12 +87,24 @@ State stateMachineStep (State state, unsigned char byte, unsigned char a, unsign
             break;
         case STOP_ST:
             break;
-        
     }
     return state;
 }
-volatile int alarmEnabled = FALSE;
-volatile int alarmCount = 0;
+
+static int readSupervisionFrame(unsigned char a, unsigned char *cOut, int useTimeout)
+{
+    State state = START;
+
+    while (state != STOP_ST)
+    {
+        if (useTimeout && alarmEnabled == FALSE)
+            return -1;
+        unsigned char byte;
+        if (readByteSerialPort(&byte) <= 0) continue;
+        state = stateMachineStep (state, byte, a, cOut);
+    }
+    return 0;
+}
 
 void alarmHandler(int signal)
 {
@@ -128,29 +166,23 @@ int llOpenTx(LinkLayer llParameters)
         printf("%d bytes written to serial port\n", bytes);
 
         // Wait until all bytes have been written to the serial port
-
-
-        State state = START;
-
-
-        while (state != STOP_ST && alarmEnabled == TRUE)
+        unsigned char c;
+        while(TRUE)
         {
-            // Read one byte from serial port.
-            // NOTE: You must check how many bytes were actually read by reading the return value.
-            // In this example, we assume that the byte is always read, which may not be true.
-            unsigned char byte;
-            if (readByteSerialPort(&byte) <= 0) continue;
-            state = stateMachineStep (state, byte, A_TX, C_UA);
+            if(readSupervisionFrame(A_TX,&c,TRUE)<0)
+                break;
+            if (c == C_UA)
+            {
+                alarm(0);
+                alarmEnabled = FALSE;
+                success = TRUE;
+                break;
+            }
         }
-
-        if (state == STOP_ST) {
-            alarm(0);
-            alarmEnabled = FALSE;
-            success = TRUE;
-            break;
-        }
+        if (success == TRUE) break;
     }
-    
+
+
     if (success == FALSE){
 
         printf("UA not received, giving up\n");
@@ -159,7 +191,7 @@ int llOpenTx(LinkLayer llParameters)
             perror("closeSerialPort");
             return -1;
         }
-        return -1;
+        return -1;   
     }
    
     return 0;
@@ -185,16 +217,10 @@ int llOpenRx(LinkLayer llParameters)
 
     // NOTE: This while() cycle is a simple example showing how to read from the serial port.
     // It must be changed in order to respect the specifications of the protocol indicated in the Lab guide.
-
-    State state = START;
-
-    while (state != STOP_ST)
-    {
-        unsigned char byte;
-        if (readByteSerialPort(&byte) <= 0)
-            continue;
-        state = stateMachineStep(state, byte, A_TX, C_SET);
-    }
+    unsigned char c;
+    do{
+        readSupervisionFrame(A_TX, &c , FALSE);
+    } while (c != C_SET);
 
     printf("SET frame received\n");
 
