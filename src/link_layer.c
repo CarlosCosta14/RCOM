@@ -117,39 +117,40 @@ int llOpenTx(LinkLayer llParameters)
     alarmCount = 0;
     int success = FALSE;
 
-    while (alarmCount < params.nRetransmissions){
-    int bytes = writeBytesSerialPort(buf, BUF_SIZE);
-
-    if(alarmEnabled == FALSE) {
-        alarm(params.timeout);
-        alarmEnabled = TRUE;
-    }
-    printf("%d bytes written to serial port\n", bytes);
-
-    // Wait until all bytes have been written to the serial port
-
-
-    State state = START;
-
-
-    while (state != STOP_ST && alarmEnabled == TRUE)
+    while (alarmCount < params.nRetransmissions)
     {
-        // Read one byte from serial port.
-        // NOTE: You must check how many bytes were actually read by reading the return value.
-        // In this example, we assume that the byte is always read, which may not be true.
-        unsigned char byte;
-        if (readByteSerialPort(&byte) <= 0) continue;
-       state = stateMachineStep (state, byte, A_TX, C_UA);
+        int bytes = writeBytesSerialPort(buf, BUF_SIZE);
 
-    }
-    if (state == STOP_ST) {
-        alarm(0);
-        alarmEnabled = FALSE;
-        success = TRUE;
-        break;
+        if(alarmEnabled == FALSE) {
+            alarm(params.timeout);
+            alarmEnabled = TRUE;
+        }
+        printf("%d bytes written to serial port\n", bytes);
+
+        // Wait until all bytes have been written to the serial port
+
+
+        State state = START;
+
+
+        while (state != STOP_ST && alarmEnabled == TRUE)
+        {
+            // Read one byte from serial port.
+            // NOTE: You must check how many bytes were actually read by reading the return value.
+            // In this example, we assume that the byte is always read, which may not be true.
+            unsigned char byte;
+            if (readByteSerialPort(&byte) <= 0) continue;
+            state = stateMachineStep (state, byte, A_TX, C_UA);
+        }
+
+        if (state == STOP_ST) {
+            alarm(0);
+            alarmEnabled = FALSE;
+            success = TRUE;
+            break;
+        }
     }
     
-}
     if (success == FALSE){
 
         printf("UA not received, giving up\n");
