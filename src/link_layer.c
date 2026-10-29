@@ -356,10 +356,8 @@ int llOpenRx(LinkLayer llParameters)
 
     printf("Serial port %s opened\n", params.serialPort);
 
-    // Read from serial port until the 'z' char is received.
+    setupAlarm();
 
-    // NOTE: This while() cycle is a simple example showing how to read from the serial port.
-    // It must be changed in order to respect the specifications of the protocol indicated in the Lab guide.
     unsigned char c;
     do{
         readSupervisionFrame(A_TX, &c , FALSE);
@@ -482,21 +480,101 @@ int llReceive(unsigned char *packet)
 ////////////////////////////////////////////////
 int llCloseTx()
 {
+    int attempts = 0;
+    int success = FALSE;
+
+    while (attempts < params.nRetransmissions)
+    {
+        sendSupervisionFrame(A_TX,C_DISC);
+
+        attempts++;
+        alarm(params.timeout);
+        alarmEnabled = TRUE;
+
+        unsigned char c;
+        while(TRUE)
+        {
+            if (readSupervisionFrame(A_RX, &c, TRUE) < 0)
+                break;
+
+            if (c == C_DISC)
+            {
+                alarm(0);
+                alarmEnabled = FALSE;
+                success = TRUE;
+                break;
+            }
+        }
+        if (success)
+            break;
+    }
+    if (success)
+        sendSupervisionFrame(A_RX, C_UA);
+    else
+        printf("DISC not recieved from RX\n");
      // Close serial port
     if (closeSerialPort() < 0)
     {
         perror("closeSerialPort");
         return -1;
     }
+    
 
     printf("Serial port %s closed\n", params.serialPort);
 
-    return 0;
+    return success ? 0 : -1;
 
 }
 
 int llCloseRx()
 {
+    if(!discReceived)
+    {
+        unsigned char c;
+        unsigned char frameData[MAX_PAYLOAD_SIZE +1];
+        int len;
+        while (TRUE)
+        {
+            readFrame(&c, frameData, &len);
+            if (c == C_DISC)
+                break;
+            if (c == C_I0 || c == C_I1)
+            {
+                if(sendSupervisionFrame(A_TX,C_RR(rxExpected)) < 0) return -1;
+                continue;
+            }
+        }
+    }
+    int attempts = 0;
+    int success = FALSE;
+    
+    while (attempts < params.nRetransmissions)
+    {
+        sendSupervisionFrame(A_TX,C_DISC);
+
+        attempts++;
+        alarm(params.timeout);
+        alarmEnabled = TRUE;
+
+        unsigned char c;
+        while(TRUE)
+        {
+            if (readSupervisionFrame(A_RX, &c, TRUE) < 0)
+                break;
+
+            if (c == C_UA)
+            {
+                alarm(0);
+                alarmEnabled = FALSE;
+                success = TRUE;
+                break;
+            }
+        }
+        if (success)
+            break;
+    }
+    if(!success)
+        printf("UA not received from Tx\n");
     // Close serial port
     if (closeSerialPort() < 0)
     {
@@ -507,5 +585,5 @@ int llCloseRx()
     printf("Serial port %s closed\n", params.serialPort);
 
 
-    return 0;
+    return success ? 0:-1;
 }
