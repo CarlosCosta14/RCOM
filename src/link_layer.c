@@ -550,7 +550,7 @@ int llCloseRx()
     
     while (attempts < params.nRetransmissions)
     {
-        sendSupervisionFrame(A_TX,C_DISC);
+        sendSupervisionFrame(A_RX, C_DISC);
 
         attempts++;
         alarm(params.timeout);
@@ -571,7 +571,7 @@ int llCloseRx()
             }
         }
         if (success)
-            break;
+            break;  
     }
     if(!success)
         printf("UA not received from Tx\n");
