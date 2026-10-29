@@ -27,10 +27,16 @@
 #define C_I1 0x80
 #define ESC 0x7D
 
+#define C_RR(n)  ((n) ? C_RR1 : C_RR0)
+#define C_REJ(n) ((n) ? C_REJ1 : C_REJ0)
+
+
 #define FRAME_OK 0
 #define FRAME_BCC2_ERROR 1
 #define FALSE 0
 #define TRUE 1
+
+#define MAX_FRAME_SIZE (4 + 2 * (MAX_PAYLOAD_SIZE + 1) + 1)
 
 static LinkLayer params;
 static int txNs = 0;
@@ -368,9 +374,58 @@ int llOpenRx(LinkLayer llParameters)
 ////////////////////////////////////////////////
 int llSend(const unsigned char *buf, int bufSize)
 {
-    // TODO: Implement this function
+    if (bufSize > MAX_PAYLOAD_SIZE || bufSize <= 0)
+        return -1;
 
-    return 0;
+ 
+    unsigned char BCC2_S = 0;
+
+    for (int i = 0; i< bufSize; i++){
+        BCC2_S ^= buf[i];
+    }
+    
+    unsigned char c = (txNs == 0) ? C_I0 : C_I1;
+    unsigned char frame[MAX_FRAME_SIZE] = {FLAG, A_TX, c, A_TX ^ c};
+
+    int n = 4;
+    n += stuffBytes(buf, bufSize, frame + n);
+    n += stuffBytes(&BCC2_S, 1, frame + n);
+    frame[n++] = FLAG;
+
+    int attempts = 0;
+
+    while (attempts < params.nRetransmissions)
+    {
+        if (writeBytesSerialPort(frame,n) < 0)
+            return -1;
+
+        attempts++;
+        alarm(params.timeout);
+        alarmEnabled = TRUE;
+
+        unsigned char resp;
+
+        while (TRUE)
+        {
+            if(readSupervisionFrame(A_TX, &resp, TRUE) < 0)
+                break;
+
+            if(resp == C_RR(1- txNs))
+            {
+                alarm(0);
+                alarmEnabled = FALSE;
+                txNs = 1 - txNs;
+                return bufSize;
+            }
+            if(resp == C_REJ(txNs))
+            {
+                alarm(0);
+                alarmEnabled = FALSE;
+                break;
+            }
+        }
+    }
+    return -1;
 }
 
 ////////////////////////////////////////////////
