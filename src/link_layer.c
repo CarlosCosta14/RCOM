@@ -44,6 +44,17 @@ static int txNs = 0;
 static int rxExpected = 0;
 static int discReceived = FALSE;
 
+static struct
+{
+    int framesSent;      // Tx: I frames written (including retransmissions)
+    int retransmissions; // Tx: I frames written again
+    int timeouts;        // Tx: timeouts while waiting for RR/REJ
+    int rejReceived;     // Tx: REJ frames received
+    int framesReceived;  // Rx: new I frames accepted
+    int rejSent;         // Rx: REJ frames sent
+    int duplicates;      // Rx: duplicate I frames received
+} stats;
+
 volatile int alarmEnabled = FALSE;
 volatile int alarmCount = 0;
 
@@ -170,7 +181,9 @@ void setupAlarm(){
 
 static int readFrame(unsigned char *cOut, unsigned char *data, int *dataLen)
 {
-    State state = START;
+    // Every return happens right after a FLAG; that FLAG may also open the next
+    // frame (e.g. a frame cut in the middle), so start as if a FLAG was just read.
+    State state = FLAG_RCV;
     int len = 0;
     int escaped = FALSE;
 
@@ -298,7 +311,7 @@ int llOpenTx(LinkLayer llParameters)
     alarmCount = 0;
     int success = FALSE;
 
-    while (alarmCount < params.nRetransmissions)
+    while (alarmCount <= params.nRetransmissions)
     {
         int bytes = sendSupervisionFrame(A_TX,C_SET);
 
@@ -394,11 +407,15 @@ int llSend(const unsigned char *buf, int bufSize)
 
     int attempts = 0;
 
-    while (attempts < params.nRetransmissions)
+    // 1 transmission + nRetransmissions retries
+    while (attempts <= params.nRetransmissions)
     {
         if (writeBytesSerialPort(frame,n) < 0)
             return -1;
 
+        stats.framesSent++;
+        if (attempts > 0)
+            stats.retransmissions++;
         attempts++;
         alarm(params.timeout);
         alarmEnabled = TRUE;
@@ -408,7 +425,10 @@ int llSend(const unsigned char *buf, int bufSize)
         while (TRUE)
         {
             if(readSupervisionFrame(A_TX, &resp, TRUE) < 0)
+            {
+                stats.timeouts++;
                 break;
+            }
 
             if(resp == C_RR(1- txNs))
             {
@@ -421,6 +441,7 @@ int llSend(const unsigned char *buf, int bufSize)
             {
                 alarm(0);
                 alarmEnabled = FALSE;
+                stats.rejReceived++;
                 break;
             }
         }
@@ -458,15 +479,18 @@ int llReceive(unsigned char *packet)
 
         if (ns != rxExpected)
         {
+            stats.duplicates++;
             if(sendSupervisionFrame(A_TX,C_RR(rxExpected)) < 0) return -1;
             continue;
         }
         if (r == FRAME_BCC2_ERROR)
         {
+            stats.rejSent++;
             if(sendSupervisionFrame(A_TX,C_REJ(ns)) < 0) return -1;
             continue;
         }
         memcpy(packet, frameData, len);
+        stats.framesReceived++;
         rxExpected = 1 - rxExpected;
         if (sendSupervisionFrame(A_TX, C_RR(rxExpected)) < 0)
             return -1;
@@ -483,7 +507,7 @@ int llCloseTx()
     int attempts = 0;
     int success = FALSE;
 
-    while (attempts < params.nRetransmissions)
+    while (attempts <= params.nRetransmissions)
     {
         sendSupervisionFrame(A_TX,C_DISC);
 
@@ -512,6 +536,14 @@ int llCloseTx()
         sendSupervisionFrame(A_RX, C_UA);
     else
         printf("DISC not recieved from RX\n");
+
+    printf("\n--- Tx statistics ---\n"
+           "I frames sent:    %d\n"
+           "Retransmissions:  %d\n"
+           "Timeouts:         %d\n"
+           "REJ received:     %d\n\n",
+           stats.framesSent, stats.retransmissions, stats.timeouts, stats.rejReceived);
+
      // Close serial port
     if (closeSerialPort() < 0)
     {
@@ -540,6 +572,7 @@ int llCloseRx()
                 break;
             if (c == C_I0 || c == C_I1)
             {
+                stats.duplicates++;
                 if(sendSupervisionFrame(A_TX,C_RR(rxExpected)) < 0) return -1;
                 continue;
             }
@@ -547,8 +580,8 @@ int llCloseRx()
     }
     int attempts = 0;
     int success = FALSE;
-    
-    while (attempts < params.nRetransmissions)
+
+    while (attempts <= params.nRetransmissions)
     {
         sendSupervisionFrame(A_RX, C_DISC);
 
@@ -575,6 +608,13 @@ int llCloseRx()
     }
     if(!success)
         printf("UA not received from Tx\n");
+
+    printf("\n--- Rx statistics ---\n"
+           "I frames accepted: %d\n"
+           "REJ sent:          %d\n"
+           "Duplicates:        %d\n\n",
+           stats.framesReceived, stats.rejSent, stats.duplicates);
+
     // Close serial port
     if (closeSerialPort() < 0)
     {
