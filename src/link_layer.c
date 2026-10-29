@@ -23,9 +23,12 @@
 #define C_RR1  0xAB
 #define C_REJ0 0x54
 #define C_REJ1 0x55
+#define C_I0 0x00
+#define C_I1 0x80
 #define ESC 0x7D
 
-
+#define FRAME_OK 0
+#define FRAME_BCC2_ERROR 1
 #define FALSE 0
 #define TRUE 1
 
@@ -36,7 +39,7 @@ static int rxExpected = 0;
 volatile int alarmEnabled = FALSE;
 volatile int alarmCount = 0;
 
-typedef enum { START, FLAG_RCV, A_RCV, C_RCV, BCC_OK, STOP_ST } State;
+typedef enum { START, FLAG_RCV, A_RCV, C_RCV, BCC_OK, DATA, STOP_ST } State;
 
 int isSupervision(unsigned char c){
     if (c == C_SET || c == C_UA || c == C_DISC || c == C_RR0 || c == C_RR1 || c == C_REJ0 || c == C_REJ1)
@@ -48,10 +51,9 @@ int isSupervision(unsigned char c){
     }
 }
 
-
-
 State stateMachineStep (State state, unsigned char byte, unsigned char a, unsigned char *c){
-    switch (state){
+    switch (state)
+        {
         case START:
             if (byte == FLAG)
                 state = FLAG_RCV;
@@ -86,9 +88,11 @@ State stateMachineStep (State state, unsigned char byte, unsigned char a, unsign
                 state = STOP_ST;
             else state = START;
             break;
+        case DATA:
+            break;
         case STOP_ST:
             break;
-    }
+        }
     return state;
 }
 
@@ -156,7 +160,109 @@ void setupAlarm(){
     }
 }
 
+static int readFrame(unsigned char *cOut, unsigned char *data, int *dataLen)
+{
+    State state = START;
+    int len = 0;
+    int escaped = FALSE;
 
+    while (TRUE)
+    {
+        unsigned char byte;
+        if (readByteSerialPort(&byte) <= 0) continue;
+
+        switch (state){
+        case START:
+            if (byte == FLAG)
+                state = FLAG_RCV;
+            break;
+        case FLAG_RCV:
+            if (byte == A_TX)
+                state = A_RCV;
+            else if (byte != FLAG)
+                state = START;
+            break;
+        case A_RCV:
+            if (isSupervision(byte) || byte == C_I0 || byte == C_I1)
+            {
+                *cOut = byte;
+                state = C_RCV;
+            }
+            else if (byte == FLAG)
+                state = FLAG_RCV;
+            else 
+                state = START;
+            break;
+        case C_RCV:
+            if (byte == (A_TX ^ *cOut))
+                state = BCC_OK;
+            else if (byte == FLAG)
+                state = FLAG_RCV;
+            else
+                state = START;
+            break;
+        case BCC_OK:
+            if (isSupervision(*cOut) && byte == FLAG)
+            {
+                *dataLen = 0;
+                return FRAME_OK;
+            }
+            else if (isSupervision(*cOut))
+                state = START;
+            else if ((*cOut == C_I0 || *cOut == C_I1) && byte == FLAG)
+                state = FLAG_RCV;
+            else if ((*cOut == C_I0 || *cOut == C_I1) && byte == ESC){
+                escaped = TRUE;
+                state = DATA;
+            }
+            else{
+                data[len++]= byte;
+                state = DATA;
+            }
+            break;
+        case DATA:
+            if (byte == FLAG)
+            {   
+                if(len < 1)
+                {
+                    state = FLAG_RCV;
+                    len = 0;
+                    escaped = FALSE;
+                    break;
+                }
+                unsigned char BCC2 = data[len-1];
+                *dataLen = len - 1;
+
+                unsigned char x=0;
+                for (int i = 0; i<*dataLen; i++){
+                    x ^= data[i];
+                }
+                if (x == BCC2)
+                    return FRAME_OK;
+                return FRAME_BCC2_ERROR;
+            }
+            else if (byte == ESC)
+            {
+                escaped = TRUE;
+            }
+            else
+            {
+                if (len >= MAX_PAYLOAD_SIZE + 1)
+                {
+                    state = START;
+                    len = 0;
+                    escaped = FALSE;
+                    break;
+                }
+                if(escaped) {byte ^= 0x20; escaped = FALSE;}
+                data[len++] = byte;
+            }    
+            break;
+        case STOP_ST:
+            break;
+        }
+    }
+}
 ////////////////////////////////////////////////
 // LLOPEN
 ////////////////////////////////////////////////
