@@ -29,6 +29,18 @@ void applicationLayer(const char *serialPort, const char *role, int baudRate,
             printf("Failed to establish connection\n");
             return;
         }
+
+        // TEMPORARY TEST (M3): send 3 short messages through the link layer
+        const char *messages[] = {"Hello RCOM!", "Second frame", "Third frame"};
+        for (int i = 0; i < 3; i++)
+        {
+            if (llSend((const unsigned char *)messages[i], strlen(messages[i]) + 1) < 0)
+            {
+                printf("llSend failed\n");
+                break;
+            }
+        }
+
         llCloseTx();
     }
     else if (strcmp(role, "rx") == 0)
@@ -38,6 +50,17 @@ void applicationLayer(const char *serialPort, const char *role, int baudRate,
             printf("Failed to establish connection\n");
             return;
         }
+
+        // TEMPORARY TEST (M3): receive 3 short messages and print them
+        unsigned char packet[MAX_PAYLOAD_SIZE];
+        for (int i = 0; i < 3; i++)
+        {
+            int size = llReceive(packet);
+            if (size < 0)
+                break;
+            printf("Packet received (%d bytes): %s\n", size, packet);
+        }
+
         llCloseRx();
     }
     else

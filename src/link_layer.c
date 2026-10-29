@@ -7,6 +7,7 @@
 
 #include <signal.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 // MISC
@@ -22,12 +23,18 @@
 #define C_RR1 0xAB
 #define C_REJ0 0x54
 #define C_REJ1 0x55
+#define C_I0 0x00 // Information frame with N(s) = 0
+#define C_I1 0x80 // Information frame with N(s) = 1
 
 // Alarm state, shared with the SIGALRM handler
 volatile int alarmEnabled = FALSE; // TRUE while waiting for a reply, FALSE after a timeout
 int alarmCount = 0;                // Number of timeouts that have occurred
 
 static LinkLayer connectionParameters; // Connection parameters (serial port, baud rate, timeout, retransmissions)
+
+// Stop-and-Wait sequence numbers (modulo 2)
+static int txNs = 0;         // Tx: N(s) of the next I frame to send
+static int rxExpectedNs = 0; // Rx: N(s) of the next I frame expected
 
 // Called when the alarm set with alarm() expires (signal SIGALRM).
 // Marks the timeout; it also interrupts a blocking read() on the serial port.
@@ -46,6 +53,7 @@ typedef enum
     A_RCV,    // Address field received
     C_RCV,    // Control field received
     BCC_OK,   // BCC1 checked and correct
+    DATA,     // I frames only: receiving data field + BCC2
     STOP      // Closing FLAG received: frame complete
 } State;
 
@@ -132,13 +140,110 @@ static int readSupervisionFrame(unsigned char address, int useAlarm)
             else
                 state = START;
             break;
-        case STOP:
+        default: // STOP (loop ends) or DATA (not used for supervision frames)
             break;
         }
     }
 
     printf("Supervision frame received: A=0x%02X C=0x%02X\n", address, control);
     return control;
+}
+
+// Reads bytes from the serial port, one at a time, until an I frame with a
+// valid header is received (state machine). Other frames are ignored.
+// The data field (without BCC2) is stored in data, which must hold at least
+// MAX_PAYLOAD_SIZE + 1 bytes, and the control field is stored in *control.
+// Returns the number of data bytes, -2 if the header is valid but BCC2 is
+// wrong (data must be discarded, *control is still valid), or -1 on error.
+static int readInformationFrame(unsigned char *data, unsigned char *control)
+{
+    State state = START;
+    int size = 0; // Bytes stored in data (data field + BCC2)
+
+    while (TRUE)
+    {
+        unsigned char byte;
+        int bytes = readByteSerialPort(&byte);
+        if (bytes < 0)
+        {
+            perror("readByteSerialPort");
+            return -1;
+        }
+        if (bytes == 0)
+            continue;
+
+        switch (state)
+        {
+        case START:
+            if (byte == FLAG)
+                state = FLAG_RCV;
+            break;
+        case FLAG_RCV:
+            if (byte == FLAG)
+                state = FLAG_RCV; // Frames may start with several FLAGs
+            else if (byte == A_TX)
+                state = A_RCV;
+            else
+                state = START;
+            break;
+        case A_RCV:
+            if (byte == FLAG)
+                state = FLAG_RCV;
+            else if (byte == C_I0 || byte == C_I1)
+            {
+                *control = byte;
+                state = C_RCV;
+            }
+            else
+                state = START; // Not an I frame: ignored
+            break;
+        case C_RCV:
+            if (byte == FLAG)
+                state = FLAG_RCV;
+            else if (byte == (A_TX ^ *control))
+            {
+                size = 0;
+                state = DATA;
+            }
+            else
+            {
+                printf("BCC1 error in I frame: frame ignored\n");
+                state = START;
+            }
+            break;
+        case DATA:
+            if (byte == FLAG)
+            {
+                if (size < 2)
+                {
+                    // No data, treat this FLAG as the start of a new frame
+                    state = FLAG_RCV;
+                    break;
+                }
+
+                // Closing FLAG: the last byte stored is BCC2
+                size--;
+                unsigned char bcc2 = 0;
+                for (int i = 0; i < size; i++)
+                    bcc2 ^= data[i]; // Compute BCC2 from the data field
+
+                if (bcc2 != data[size])
+                    return -2;
+                return size;
+            }
+            if (size == MAX_PAYLOAD_SIZE + 1)
+            {
+                printf("I frame too long: frame ignored\n");
+                state = START;
+                break;
+            }
+            data[size++] = byte;
+            break;
+        default:
+            state = START;
+            break;
+        }
+    }
 }
 
 
@@ -241,9 +346,58 @@ int llOpenRx(LinkLayer llParameters)
 ////////////////////////////////////////////////
 int llSend(const unsigned char *buf, int bufSize)
 {
-    // TODO: Implement this function
+    if (buf == NULL || bufSize <= 0 || bufSize > MAX_PAYLOAD_SIZE) //Reject invalid buffer sizes
+    {
+        printf("llSend: invalid buffer size %d\n", bufSize);
+        return -1;
+    }
 
-    return 0;
+    // Build the I frame: FLAG A C BCC1 D1..DN BCC2 FLAG
+    unsigned char frame[MAX_PAYLOAD_SIZE + 6];
+    unsigned char control = (txNs == 0) ? C_I0 : C_I1;
+    int frameSize = 0;
+
+    frame[frameSize++] = FLAG;
+    frame[frameSize++] = A_TX;
+    frame[frameSize++] = control;
+    frame[frameSize++] = A_TX ^ control; // BCC1
+
+    unsigned char bcc2 = 0;
+    for (int i = 0; i < bufSize; i++)
+    {
+        frame[frameSize++] = buf[i]; //Copy data to frame
+        bcc2 ^= buf[i]; //Compute BCC2
+    }
+    frame[frameSize++] = bcc2;
+    frame[frameSize++] = FLAG;
+
+    int bytes = writeBytesSerialPort(frame, frameSize);
+    printf("I frame Ns=%d sent (%d data bytes, %d frame bytes)\n", txNs, bufSize, bytes);
+    if (bytes != frameSize)
+        return -1;
+
+    // Wait for the acknowledgement RR(Nr = next Ns).
+    // TODO (next step): retransmit on timeout / REJ.
+    unsigned char expectedRR = (txNs == 0) ? C_RR1 : C_RR0;
+    int acknowledged = FALSE;
+
+    alarmEnabled = TRUE;
+    alarm(connectionParameters.timeout);
+    while (alarmEnabled && !acknowledged)
+    {
+        if (readSupervisionFrame(A_TX, TRUE) == expectedRR)
+            acknowledged = TRUE;
+    }
+    alarm(0);
+
+    if (!acknowledged)
+    {
+        printf("No RR received for I frame Ns=%d\n", txNs);
+        return -1;
+    }
+
+    txNs = 1 - txNs; // Next frame uses the other sequence number
+    return bufSize;
 }
 
 ////////////////////////////////////////////////
@@ -251,9 +405,39 @@ int llSend(const unsigned char *buf, int bufSize)
 ////////////////////////////////////////////////
 int llReceive(unsigned char *packet)
 {
-    // TODO: Implement this function
+    unsigned char data[MAX_PAYLOAD_SIZE + 1]; // Data field + BCC2
+    unsigned char control;
 
-    return 0;
+    while (TRUE)
+    {
+        int size = readInformationFrame(data, &control);
+        if (size == -1)
+            return -1;
+
+        int ns = (control == C_I0) ? 0 : 1;
+
+        if (size == -2) //BCC2 error: discard the data and wait for retransmission
+        {
+            // TODO (next step): answer REJ
+            printf("BCC2 error in I frame Ns=%d: data discarded\n", ns);
+            continue;
+        }
+
+        if (ns != rxExpectedNs)
+        {
+            // Duplicate (our RR was lost): discard the data but confirm again
+            printf("Duplicate I frame Ns=%d: data discarded\n", ns);
+            sendSupervisionFrame(A_TX, (rxExpectedNs == 0) ? C_RR0 : C_RR1);
+            continue;
+        }
+
+        // New frame: deliver the data to the application and confirm it
+        memcpy(packet, data, size);
+        rxExpectedNs = 1 - rxExpectedNs; 
+        sendSupervisionFrame(A_TX, (rxExpectedNs == 0) ? C_RR0 : C_RR1);
+        printf("I frame Ns=%d received (%d data bytes), RR%d sent\n", ns, size, rxExpectedNs);
+        return size;
+    }
 }
 
 ////////////////////////////////////////////////
