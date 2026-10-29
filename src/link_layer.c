@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 
 // MISC
 #define _POSIX_SOURCE 1 // POSIX compliant source
@@ -41,6 +42,7 @@
 static LinkLayer params;
 static int txNs = 0;
 static int rxExpected = 0;
+static int discReceived = FALSE;
 
 volatile int alarmEnabled = FALSE;
 volatile int alarmCount = 0;
@@ -433,8 +435,45 @@ int llSend(const unsigned char *buf, int bufSize)
 ////////////////////////////////////////////////
 int llReceive(unsigned char *packet)
 {
-    // TODO: Implement this function
+    unsigned char frameData[MAX_PAYLOAD_SIZE +1];
+    unsigned char c;
+    int len;
 
+    while(TRUE)
+    {
+        int r = readFrame(&c, frameData, &len);
+
+        if(c == C_SET)
+        {
+            if(sendSupervisionFrame(A_TX,C_UA) < 0) return -1;
+            continue;
+        }
+        if (c == C_DISC)
+        {
+            discReceived = TRUE;
+            return -1;
+        }
+        if (c!= C_I0 && c != C_I1)
+            continue;
+
+        int ns = (c == C_I1) ? 1 : 0;
+
+        if (ns != rxExpected)
+        {
+            if(sendSupervisionFrame(A_TX,C_RR(rxExpected)) < 0) return -1;
+            continue;
+        }
+        if (r == FRAME_BCC2_ERROR)
+        {
+            if(sendSupervisionFrame(A_TX,C_REJ(ns)) < 0) return -1;
+            continue;
+        }
+        memcpy(packet, frameData, len);
+        rxExpected = 1 - rxExpected;
+        if (sendSupervisionFrame(A_TX, C_RR(rxExpected)) < 0)
+            return -1;
+        return len;
+    }
     return 0;
 }
 
