@@ -244,7 +244,7 @@ static int readFrame(unsigned char *cOut, unsigned char *data, int *dataLen)
         case DATA:
             if (byte == FLAG)
             {   
-                if(len < 1)
+                if(len < 2)
                 {
                     state = FLAG_RCV;
                     len = 0;
@@ -290,10 +290,6 @@ static int readFrame(unsigned char *cOut, unsigned char *data, int *dataLen)
 int llOpenTx(LinkLayer llParameters)
 {
     params = llParameters;
-    // ----------------------------------------------------
-    // This example code shows how to open the serial port and send a string.
-    // TODO: Adapt and extend this code according to the specifications of the project.
-    // ----------------------------------------------------
 
     if (openSerialPort(params.serialPort, params.baudRate) < 0)
     {
@@ -356,10 +352,6 @@ int llOpenTx(LinkLayer llParameters)
 int llOpenRx(LinkLayer llParameters)
 {
     params = llParameters;
-    // ----------------------------------------------------
-    // This example code shows how to open the serial port and receive a string.
-    // TODO: Adapt and extend this code according to the specifications of the project.
-    // ----------------------------------------------------
 
     if (openSerialPort(params.serialPort, params.baudRate) < 0)
     {
@@ -533,7 +525,10 @@ int llCloseTx()
             break;
     }
     if (success)
+    {
         sendSupervisionFrame(A_RX, C_UA);
+        sleep(1);
+    }
     else
         printf("DISC not recieved from RX\n");
 

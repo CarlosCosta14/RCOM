@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #define C_START 1
 #define C_DATA 2
@@ -62,6 +63,9 @@ static void sendFile(LinkLayer llParameters, const char *filename)
         return;
     }
 
+    struct timespec startTime, endTime;
+    clock_gettime(CLOCK_MONOTONIC, &startTime);
+
     unsigned char packet[MAX_PAYLOAD_SIZE];
 
     int len = buildControlPacket(C_START, fileSize, filename, packet);
@@ -99,7 +103,16 @@ static void sendFile(LinkLayer llParameters, const char *filename)
     if (llSend(packet, len) < 0)
         printf("Failed to send END packet\n");
     else
+    {
+        // Calculate transfer time and speed
+        clock_gettime(CLOCK_MONOTONIC, &endTime);
+        double seconds = (endTime.tv_sec - startTime.tv_sec) +
+                         (endTime.tv_nsec - startTime.tv_nsec) / 1e9;
+        double R = sent * 8 / seconds; // Received bits per second
         printf("File sent: %ld bytes\n", sent);
+        printf("Transfer time: %.3f s | R = %.1f bit/s | S = R/C = %.4f\n", 
+                seconds, R, R / llParameters.baudRate);
+    }
 
     llCloseTx();
     fclose(f);
@@ -122,8 +135,10 @@ static void receiveFile(LinkLayer llParameters, const char *filename)
     }
 
     unsigned char packet[MAX_PAYLOAD_SIZE];
+    unsigned char startPacket[MAX_PAYLOAD_SIZE];
     long expectedSize = -1;
     long written = 0;
+    int startLen = 0;
 
     while (1)
     {
@@ -138,6 +153,9 @@ static void receiveFile(LinkLayer llParameters, const char *filename)
 
         if (packet[0] == C_START)
         {
+            // Save the START packet for later verification
+            memcpy(startPacket, packet, n);
+            startLen = n;
             // Walk the TLV parameters
             int pos = 1;
             while (pos + 1 < n)
@@ -175,7 +193,12 @@ static void receiveFile(LinkLayer llParameters, const char *filename)
             written += k;
         }
         else if (packet[0] == C_END)
+        {
+            // Verify that the END packet matches the START packet
+            if(n != startLen || memcmp(packet + 1, startPacket + 1, n - 1) != 0)
+                printf("END packet does not match START packet\n");
             break;
+        }
     }
 
     if (written == expectedSize)
