@@ -550,7 +550,7 @@ int llCloseRx()
     
     while (attempts < params.nRetransmissions)
     {
-        sendSupervisionFrame(A_TX,C_DISC);
+        sendSupervisionFrame(A_RX,C_DISC);
 
         attempts++;
         alarm(params.timeout);
