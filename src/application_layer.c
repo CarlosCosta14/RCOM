@@ -9,10 +9,12 @@
 #include <string.h>
 #include <time.h>
 
+// Packet types (C field)
 #define C_START 1
 #define C_DATA 2
 #define C_END 3
 
+// TLV parameter types
 #define T_SIZE 0
 #define T_NAME 1
 
@@ -29,6 +31,7 @@ static int buildControlPacket(unsigned char c, long fileSize, const char *name, 
     if (nameLen > 255)
         nameLen = 255;
 
+    // C, file size TLV (most significant byte first), file name TLV (value added below)
     unsigned char header[9] = {
         c,
         T_SIZE, 4,
@@ -63,6 +66,7 @@ static void sendFile(LinkLayer llParameters, const char *filename)
         return;
     }
 
+    // Starts after llOpenTx so that only the data transfer is measured
     struct timespec startTime, endTime;
     clock_gettime(CLOCK_MONOTONIC, &startTime);
 
@@ -81,6 +85,7 @@ static void sendFile(LinkLayer llParameters, const char *filename)
     long sent = 0;
     while (1)
     {
+        // The first 3 bytes are reserved for the packet header
         int k = fread(packet + 3, 1, DATA_CHUNK, f);
         if (k <= 0)
             break;
@@ -183,6 +188,7 @@ static void receiveFile(LinkLayer llParameters, const char *filename)
         {
             if (n < 3)
                 continue;
+            // The size in the header must match what was actually received
             int k = 256 * packet[1] + packet[2];
             if (k != n - 3)
             {

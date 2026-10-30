@@ -13,36 +13,41 @@
 
 // MISC
 #define _POSIX_SOURCE 1 // POSIX compliant source
-#define BUF_SIZE 5
+#define BUF_SIZE 5 //size of supervison frame(FLAG + A + C + BCC + FLAG)
 #define FLAG 0x7E
+// Address field values
 #define A_TX 0x03
 #define A_RX 0x01
+// Control field values
 #define C_SET 0x03
-#define C_UA 0x07
-#define C_DISC 0x0B
-#define C_RR0  0xAA
+#define C_UA 0x07 
+#define C_DISC 0x0B 
+#define C_RR0  0xAA 
 #define C_RR1  0xAB
 #define C_REJ0 0x54
 #define C_REJ1 0x55
 #define C_I0 0x00
 #define C_I1 0x80
-#define ESC 0x7D
+#define ESC 0x7D //Escape character for byte stuffing
 
+// To get the RR and REJ control field values based on the sequence number
 #define C_RR(n)  ((n) ? C_RR1 : C_RR0)
 #define C_REJ(n) ((n) ? C_REJ1 : C_REJ0)
 
-
+// Frame reading return values
 #define FRAME_OK 0
 #define FRAME_BCC2_ERROR 1
+
 #define FALSE 0
 #define TRUE 1
 
+// Maximum frame size: (FLAG + A + C + BCC1) + (stuffed data + BCC2) + FLAG
 #define MAX_FRAME_SIZE (4 + 2 * (MAX_PAYLOAD_SIZE + 1) + 1)
 
 static LinkLayer params;
-static int txNs = 0;
-static int rxExpected = 0;
-static int discReceived = FALSE;
+static int txNs = 0; //Number of the next I frame to be sent (0 or 1)
+static int rxExpected = 0; //Number of the next I frame expected to be received (0 or 1)
+static int discReceived = FALSE; //Indicate if DISC frame has been received
 
 static struct
 {
@@ -58,8 +63,10 @@ static struct
 volatile int alarmEnabled = FALSE;
 volatile int alarmCount = 0;
 
+//State machine for reading frames
 typedef enum { START, FLAG_RCV, A_RCV, C_RCV, BCC_OK, DATA, STOP_ST } State;
 
+// Check if the C value is a supervision frame
 int isSupervision(unsigned char c){
     if (c == C_SET || c == C_UA || c == C_DISC || c == C_RR0 || c == C_RR1 || c == C_REJ0 || c == C_REJ1)
     { 
@@ -70,6 +77,7 @@ int isSupervision(unsigned char c){
     }
 }
 
+//Receive a byte and update the state
 State stateMachineStep (State state, unsigned char byte, unsigned char a, unsigned char *c){
     switch (state)
         {
@@ -115,12 +123,14 @@ State stateMachineStep (State state, unsigned char byte, unsigned char a, unsign
     return state;
 }
 
+// Builds and sends a supervision frame: FLAG A C BCC1 FLAG
 static int sendSupervisionFrame(unsigned char a, unsigned char c)
 {
     unsigned char buf[BUF_SIZE] = {FLAG, a, c, a ^ c, FLAG};
     return writeBytesSerialPort(buf, BUF_SIZE);
 }
 
+// Read byte by byte and update the stateMachineStep
 static int readSupervisionFrame(unsigned char a, unsigned char *cOut, int useTimeout)
 {
     State state = START;
@@ -130,12 +140,14 @@ static int readSupervisionFrame(unsigned char a, unsigned char *cOut, int useTim
         if (useTimeout && alarmEnabled == FALSE)
             return -1;
         unsigned char byte;
+        // The alarm interrupts read(), so the timeout is detected in the next loop
         if (readByteSerialPort(&byte) <= 0) continue;
         state = stateMachineStep (state, byte, a, cOut);
     }
     return 0;
 }
 
+// Byte stuffing: 0x7E -> 0x7D 0x5E and 0x7D -> 0x7D 0x5D. Returns the new size.
 static int stuffBytes(const unsigned char *in, int n, unsigned char *out)
 {
     int j=0;
@@ -161,7 +173,7 @@ static int stuffBytes(const unsigned char *in, int n, unsigned char *out)
     return j;
 }
 
-void alarmHandler(int signal)
+void alarmHandler(int signal) // Signal handler for SIGALRM
 {
     alarmEnabled = FALSE;
     alarmCount++;
@@ -169,7 +181,7 @@ void alarmHandler(int signal)
     printf("Alarm #%d received\n", alarmCount);
 }
 
-void setupAlarm(){
+void setupAlarm(){ // Set up the handler
     struct sigaction act = {0};
     act.sa_handler = &alarmHandler;
     if (sigaction(SIGALRM, &act, NULL) == -1)
@@ -179,6 +191,8 @@ void setupAlarm(){
     }
 }
 
+// Rx: reads a frame of any type and undoes the byte stuffing.
+// Returns FRAME_OK, or FRAME_BCC2_ERROR if the header is valid but the data is not.
 static int readFrame(unsigned char *cOut, unsigned char *data, int *dataLen)
 {
     // Every return happens right after a FLAG; that FLAG may also open the next
@@ -223,6 +237,7 @@ static int readFrame(unsigned char *cOut, unsigned char *data, int *dataLen)
                 state = START;
             break;
         case BCC_OK:
+            // Supervision frames end here; in I frames this is the first data byte
             if (isSupervision(*cOut) && byte == FLAG)
             {
                 *dataLen = 0;
@@ -244,6 +259,7 @@ static int readFrame(unsigned char *cOut, unsigned char *data, int *dataLen)
         case DATA:
             if (byte == FLAG)
             {   
+                // An I frame has at least 1 data byte + BCC2
                 if(len < 2)
                 {
                     state = FLAG_RCV;
@@ -251,6 +267,7 @@ static int readFrame(unsigned char *cOut, unsigned char *data, int *dataLen)
                     escaped = FALSE;
                     break;
                 }
+                // The last byte before the closing FLAG is BCC2
                 unsigned char BCC2 = data[len-1];
                 *dataLen = len - 1;
 
@@ -299,9 +316,6 @@ int llOpenTx(LinkLayer llParameters)
 
     printf("Serial port %s opened\n", params.serialPort);
 
-    // In non-canonical mode, '\n' does not end the writing.
-    // Test this condition by placing a '\n' in the middle of the buffer.
-    // The whole buffer must be sent even with the '\n'.
     setupAlarm();
 
     alarmCount = 0;
@@ -317,7 +331,7 @@ int llOpenTx(LinkLayer llParameters)
         }
         printf("%d bytes written to serial port\n", bytes);
 
-        // Wait until all bytes have been written to the serial port
+        // Other valid frames are ignored until the UA arrives or the alarm fires
         unsigned char c;
         while(TRUE)
         {
@@ -361,8 +375,9 @@ int llOpenRx(LinkLayer llParameters)
 
     printf("Serial port %s opened\n", params.serialPort);
 
-    setupAlarm();
+    setupAlarm(); // Needed for the DISC in llCloseRx
 
+    // No timeout: the Rx can only wait for the Tx to start
     unsigned char c;
     do{
         readSupervisionFrame(A_TX, &c , FALSE);
@@ -383,6 +398,7 @@ int llSend(const unsigned char *buf, int bufSize)
         return -1;
 
  
+    // BCC2 uses the original data, before stuffing
     unsigned char BCC2_S = 0;
 
     for (int i = 0; i< bufSize; i++){
@@ -394,7 +410,7 @@ int llSend(const unsigned char *buf, int bufSize)
 
     int n = 4;
     n += stuffBytes(buf, bufSize, frame + n);
-    n += stuffBytes(&BCC2_S, 1, frame + n);
+    n += stuffBytes(&BCC2_S, 1, frame + n); // BCC2 can also be 0x7E or 0x7D
     frame[n++] = FLAG;
 
     int attempts = 0;
@@ -422,6 +438,7 @@ int llSend(const unsigned char *buf, int bufSize)
                 break;
             }
 
+            // The RR carries the next expected number; only now Ns can change
             if(resp == C_RR(1- txNs))
             {
                 alarm(0);
@@ -429,6 +446,7 @@ int llSend(const unsigned char *buf, int bufSize)
                 txNs = 1 - txNs;
                 return bufSize;
             }
+            // REJ: retransmit now, without waiting for the timeout
             if(resp == C_REJ(txNs))
             {
                 alarm(0);
@@ -454,11 +472,13 @@ int llReceive(unsigned char *packet)
     {
         int r = readFrame(&c, frameData, &len);
 
+        // Repeated SET: our UA was lost
         if(c == C_SET)
         {
             if(sendSupervisionFrame(A_TX,C_UA) < 0) return -1;
             continue;
         }
+        // The Tx is closing, so llCloseRx must not wait for this DISC again
         if (c == C_DISC)
         {
             discReceived = TRUE;
@@ -469,12 +489,15 @@ int llReceive(unsigned char *packet)
 
         int ns = (c == C_I1) ? 1 : 0;
 
+        // Duplicate (our RR was lost): discard the data but confirm it again.
+        // Checked first because a duplicate gets RR even if BCC2 is wrong.
         if (ns != rxExpected)
         {
             stats.duplicates++;
             if(sendSupervisionFrame(A_TX,C_RR(rxExpected)) < 0) return -1;
             continue;
         }
+        // New frame with errors in the data: ask for it again
         if (r == FRAME_BCC2_ERROR)
         {
             stats.rejSent++;
@@ -526,8 +549,8 @@ int llCloseTx()
     }
     if (success)
     {
-        sendSupervisionFrame(A_RX, C_UA);
-        sleep(1);
+        sendSupervisionFrame(A_RX, C_UA); // Reply from the Tx, so it uses A_RX
+        sleep(1); // Let the UA leave the port before closing it
     }
     else
         printf("DISC not recieved from RX\n");
@@ -565,6 +588,7 @@ int llCloseRx()
             readFrame(&c, frameData, &len);
             if (c == C_DISC)
                 break;
+            // Our last RR was lost and the Tx repeated the frame
             if (c == C_I0 || c == C_I1)
             {
                 stats.duplicates++;
@@ -578,7 +602,7 @@ int llCloseRx()
 
     while (attempts <= params.nRetransmissions)
     {
-        sendSupervisionFrame(A_RX, C_DISC);
+        sendSupervisionFrame(A_RX, C_DISC); // Command from the Rx, so it uses A_RX
 
         attempts++;
         alarm(params.timeout);
