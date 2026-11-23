@@ -2,4 +2,4 @@ build/
 download
 *.o
 *.d
-*:Zone.Identifier
+*Zone.Identifier
