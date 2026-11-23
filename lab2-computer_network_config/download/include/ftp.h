@@ -24,4 +24,18 @@ int ftp_read_response(int sockfd, char *last_line, size_t size);
 int ftp_command(int sockfd, const char *cmd, const char *arg,
                 char *last_line, size_t size);
 
+/*
+ * Parses the reply to PASV:  "227 Entering Passive Mode (h1,h2,h3,h4,p1,p2)."
+ * Writes "h1.h2.h3.h4" into `ip` and p1*256 + p2 into `*port`.
+ * Returns 0 on success, -1 if the reply has an unexpected format.
+ */
+int parse_pasv(const char *reply, char *ip, size_t ip_size, int *port);
+
+/*
+ * Reads the data connection until the server closes it (read() == 0) and
+ * writes everything into a new local file `filename`.
+ * Returns the number of bytes received, or -1 on error (partial file removed).
+ */
+long long ftp_receive_file(int data_fd, const char *filename);
+
 #endif /* FTP_H */

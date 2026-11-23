@@ -171,3 +171,71 @@ int ftp_command(int sockfd, const char *cmd, const char *arg,
 
     return ftp_read_response(sockfd, last_line, size);
 }
+
+/* ------------------------------------------------------------------------ */
+/* Passive mode and file transfer                                           */
+/* ------------------------------------------------------------------------ */
+
+int parse_pasv(const char *reply, char *ip, size_t ip_size, int *port)
+{
+    int h1, h2, h3, h4, p1, p2;
+
+    /* The 6 numbers come between parentheses; the text before varies by server. */
+    const char *open = strchr(reply, '(');
+    if (open == NULL ||
+        sscanf(open, "(%d,%d,%d,%d,%d,%d)", &h1, &h2, &h3, &h4, &p1, &p2) != 6)
+        return -1;
+
+    int fields[6] = { h1, h2, h3, h4, p1, p2 };
+    for (int i = 0; i < 6; i++)
+        if (fields[i] < 0 || fields[i] > 255)
+            return -1;
+
+    snprintf(ip, ip_size, "%d.%d.%d.%d", h1, h2, h3, h4);
+    /* The port is 16 bits sent as two bytes: high byte p1, low byte p2. */
+    *port = p1 * 256 + p2;
+    return 0;
+}
+
+long long ftp_receive_file(int data_fd, const char *filename)
+{
+    /* "wb": binary mode, so bytes are written exactly as received. */
+    FILE *file = fopen(filename, "wb");
+    if (file == NULL) {
+        perror("fopen()");
+        return -1;
+    }
+
+    char buf[8192];
+    long long total = 0;
+
+    for (;;) {
+        ssize_t n = read(data_fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            perror("read()");
+            goto fail;
+        }
+        if (n == 0)
+            break;   /* server closed the data connection = end of file */
+
+        if (fwrite(buf, 1, (size_t) n, file) != (size_t) n) {
+            perror("fwrite()");
+            goto fail;
+        }
+        total += n;
+    }
+
+    if (fclose(file) != 0) {
+        perror("fclose()");
+        remove(filename);
+        return -1;
+    }
+    return total;
+
+fail:
+    fclose(file);
+    remove(filename);   /* do not leave a truncated file behind */
+    return -1;
+}
